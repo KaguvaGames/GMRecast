@@ -1,0 +1,10 @@
+{
+  "$GMScript":"v1",
+  "%Name":"GMRecast_Tools",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"GMRecast_Tools",
+  "parent":{"name":"GMRecast","path":"folders/GMRecast.yy",},
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

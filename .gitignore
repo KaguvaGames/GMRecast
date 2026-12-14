@@ -1,0 +1,10 @@
+# build trees
+**/source/out/
+**/source/build/
+output/
+# binaries built by CMake into the extension folder
+source/GMRecast_gml/extensions/GMRecast/*.pdb
+source/GMRecast_gml/extensions/GMRecast/*.lib
+source/GMRecast_gml/extensions/GMRecast/*.exp
+.DS_Store
+_work/

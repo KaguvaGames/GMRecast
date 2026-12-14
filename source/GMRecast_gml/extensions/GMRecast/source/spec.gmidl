@@ -1,0 +1,901 @@
+[gml_api]
+module GMRecast;
+
+// GMRecast: navigation meshes, pathfinding and crowds for GameMaker, powered by recastnavigation
+// (Recast, Detour, DetourCrowd and DetourTileCache; zlib licence).
+//
+// The flow: put level triangles into a geometry (recast_geom_*), build a navigation mesh from it (recast_navmesh_build),
+// then ask it for paths (recast_find_path...) or let a crowd (recast_crowd_*) walk agents around on it.
+//
+// Coordinates: every position is in your game's units and axes. RecastConfig.axes says which axis is "up":
+//   RecastAxes.ZDown (default): GameMaker 3D with the camera's up vector (0, 0, -1): ground on x/y, height is -z.
+//   RecastAxes.ZUp: ground on x/y, height is +z (also the usual choice for 2D top-down games: z = 0).
+//   RecastAxes.YUp: Recast's own axes (ground on x/z, height is +y), for data from other tools.
+// Distances (cell sizes, agent radius...) are in the same units: set agent_radius and the rest follows it.
+//
+// Handles: geometries, navmeshes, filters and crowds are integers > 0; a failure is a negative RecastError.
+// Functions that change something return a RecastError (Ok = 0). Functions that return a struct put the error in its
+// .error field. recast_last_error_code() / recast_last_error() describe the last call.
+// Buffers: data in and out of buffers is little-endian: f32 positions, u8/u16/u32 indices, as noted per function.
+// Everything runs on the calling thread except recast_navmesh_build_async (a worker thread; the callback runs on a
+// later step). Off-platform (HTML5) every call returns undefined and does nothing.
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------------------------------------------------
+
+[global, bind = typed_gml]
+enum RecastError : int32
+{
+    Ok = 0,
+    InvalidHandle = -1,     // not a handle of the right kind, or already destroyed
+    InvalidArgument = -2,   // a value out of range (recast_last_error() says which)
+    OutOfMemory = -3,
+    BuildFailed = -4,       // Recast could not build the mesh (recast_last_error() says at which step)
+    NoGeometry = -5,        // the geometry has no triangles (or none inside the bounds)
+    NotFound = -6,          // no navmesh polygon near the point (move it, or widen the query extents)
+    BufferTooSmall = -7,    // the buffer is too small: get the size first
+    InvalidData = -8,       // recast_navmesh_load: not a GMRecast navmesh, or a damaged / newer one
+    NotSupported = -9,      // e.g. an obstacle on a navmesh built without config.obstacles
+    LimitReached = -10,     // max agents / obstacles / tiles reached
+    Busy = -11,             // the obstacle request queue is full: call recast_navmesh_update and try again
+    Failed = -12            // Detour reported a failure
+}
+
+// Which axis is up in the coordinates you pass and get back
+[global, bind = typed_gml]
+enum RecastAxes : int32
+{
+    ZDown = 0,  // ground on x/y, up is -z (GameMaker 3D default camera up (0, 0, -1))
+    ZUp = 1,    // ground on x/y, up is +z (2D top-down: z = 0)
+    YUp = 2     // ground on x/z, up is +y (Recast's own axes)
+}
+
+// How Recast splits the walkable area into regions (RecastConfig.partition)
+[global, bind = typed_gml]
+enum RecastPartition : int32
+{
+    Watershed = 0,  // best polygons, slowest; the classic choice for meshes built once
+    Monotone = 1,   // fastest; long thin polygons
+    Layers = 2      // good for tiled meshes with small / medium tiles
+}
+
+// What kind of mesh a navmesh is (RecastNavMeshInfo.kind)
+[global, bind = typed_gml]
+enum RecastMeshKind : int32
+{
+    Solo = 0,       // one tile (config.tile_size = 0)
+    Tiled = 1,      // a grid of tiles that can be rebuilt one by one
+    Obstacles = 2   // tiled with a tile cache: temporary obstacles (config.obstacles = true)
+}
+
+// Flags of a path point (the u8 at byte 12 of each point record of recast_find_path)
+[global, bind = typed_gml]
+enum RecastPointFlags : int32
+{
+    Start = 1,      // the first point
+    End = 2,        // the last point (the end of a complete path, or the closest reachable point of a partial one)
+    Link = 4        // the start of an off-mesh link (jump, ladder, teleport...): the next point is its other end
+}
+
+// recast_find_path options: extra points where the path crosses polygon edges
+[global, bind = typed_gml]
+enum RecastPathOptions : int32
+{
+    None = 0,
+    AreaCrossings = 1,  // a point wherever the area type changes (e.g. to slow down in water)
+    AllCrossings = 2    // a point at every polygon edge
+}
+
+// What recast_debug_build draws
+[global, bind = typed_gml]
+enum RecastDebugWhat : int32
+{
+    NavMeshTriangles = 0,   // navmesh polygons as a triangle list, coloured by area (or by tile)
+    NavMeshLines = 1,       // navmesh polygon edges, tile borders, off-mesh links and obstacles as a line list
+    GeomTriangles = 2,      // input geometry of a geom handle as a triangle list: walkable slopes green, the rest grey
+    CrowdLines = 3          // agents of a crowd handle: circles, velocities and the next corners of their paths
+}
+
+// recast_debug_build flags (add them together)
+[global, bind = typed_gml]
+enum RecastDebugFlags : int32
+{
+    Default = 0,
+    ColorTiles = 1,     // NavMeshTriangles: colour by tile instead of by area
+    NoLinks = 2,        // NavMeshLines: leave off-mesh links out
+    NoPolyEdges = 4,    // NavMeshLines: leave polygon edges out
+    TileBorders = 8,    // NavMeshLines: add tile borders
+    NoObstacles = 16    // NavMeshLines: leave tile cache obstacles out
+}
+
+// Crowd agent state (RecastAgent.state)
+[global, bind = typed_gml]
+enum RecastAgentState : int32
+{
+    Invalid = 0,    // not on the navmesh (removed, or placed off it)
+    Walking = 1,
+    OffMesh = 2     // crossing an off-mesh link (moved along it by the crowd)
+}
+
+// Crowd agent target state (RecastAgent.target_state)
+[global, bind = typed_gml]
+enum RecastTargetState : int32
+{
+    None = 0,
+    Failed = 1,
+    Valid = 2,
+    Requesting = 3,
+    WaitingForQueue = 4,
+    WaitingForPath = 5,
+    Velocity = 6
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Structs
+// ---------------------------------------------------------------------------------------------------------------------
+
+// recast_navmesh_build(geom, config): every field is optional. Distances are in world units; the defaults follow
+// agent_radius, so a 2D game in pixels only needs { axes: RecastAxes.ZUp, agent_radius: 12 }.
+[global]
+class `[[RecastConfig]]` prototype Object
+{
+    // RecastAxes. Default: the geometry's axes (recast_geom_set_axes; ZDown)
+    [field, type_hint = `int32?`]
+    property axes : gmval { get; set; }
+    // Agent radius: the navmesh keeps this far from walls. Default 0.6
+    [field, type_hint = `real?`]
+    property agent_radius : gmval { get; set; }
+    // Agent height: the clearance an agent needs. Default agent_radius * 10 / 3 (2.0 for 0.6)
+    [field, type_hint = `real?`]
+    property agent_height : gmval { get; set; }
+    // Highest step an agent climbs. Default agent_radius * 1.5 (0.9 for 0.6)
+    [field, type_hint = `real?`]
+    property agent_max_climb : gmval { get; set; }
+    // Steepest walkable slope in degrees (0-90). Default 45
+    [field, type_hint = `real?`]
+    property agent_max_slope : gmval { get; set; }
+    // Size of a voxel on the ground plane. Smaller = more detail, slower build. Default agent_radius / 2
+    [field, type_hint = `real?`]
+    property cell_size : gmval { get; set; }
+    // Height of a voxel. Default cell_size / 2
+    [field, type_hint = `real?`]
+    property cell_height : gmval { get; set; }
+    // Smallest island of walkable area that is kept, in cells (the area kept is size * size cells). Default 8
+    [field, type_hint = `real?`]
+    property region_min_size : gmval { get; set; }
+    // Regions smaller than this (size * size cells) are merged into bigger ones. Default 20
+    [field, type_hint = `real?`]
+    property region_merge_size : gmval { get; set; }
+    // Longest polygon edge along walls, world units (0 = no limit). Default agent_radius * 20
+    [field, type_hint = `real?`]
+    property edge_max_len : gmval { get; set; }
+    // How far simplified wall edges may stray from the voxel outline, in cells. Default 1.3
+    [field, type_hint = `real?`]
+    property edge_max_error : gmval { get; set; }
+    // Vertices per polygon, 3-6. Default 6
+    [field, type_hint = `int32?`]
+    property verts_per_poly : gmval { get; set; }
+    // Spacing of height samples of the detail mesh, world units (0 = no detail samples). Default cell_size * 6
+    [field, type_hint = `real?`]
+    property detail_sample_dist : gmval { get; set; }
+    // How far the detail mesh may stray from the surface, world units. Default cell_height
+    [field, type_hint = `real?`]
+    property detail_sample_max_error : gmval { get; set; }
+    // RecastPartition. Default Watershed (obstacle meshes always use their own layer partition)
+    [field, type_hint = `int32?`]
+    property partition : gmval { get; set; }
+    // Tile size in cells: 0 = one tile for the whole level (Solo). 32-128 is typical for tiled meshes. Default 0,
+    // or 48 when obstacles is true (obstacle meshes are always tiled; max 255)
+    [field, type_hint = `int32?`]
+    property tile_size : gmval { get; set; }
+    // true: build a tile cache, so recast_obstacle_* can add and remove temporary obstacles. Default false
+    [field, type_hint = `bool?`]
+    property obstacles : gmval { get; set; }
+    // Obstacles that can exist at once (obstacle meshes). Default 256
+    [field, type_hint = `int32?`]
+    property max_obstacles : gmval { get; set; }
+    // Expected height layers per tile (obstacle meshes: floors above each other). Default 4
+    [field, type_hint = `int32?`]
+    property max_layers : gmval { get; set; }
+    // Recast filters (all on by default): walkable spans on low obstacles such as curbs, spans next to ledges,
+    // spans with too little head room
+    [field, type_hint = `bool?`]
+    property filter_low_hanging_obstacles : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property filter_ledge_spans : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property filter_walkable_low_height_spans : gmval { get; set; }
+    // true: triangles facing down count as facing up (for geometry with mixed winding). Default false.
+    // Facing up: ZDown = corners counter-clockwise on screen seen from above (x right, y down, as in a room);
+    // ZUp = counter-clockwise seen from above with y pointing up; YUp = Recast's own (counter-clockwise from +y)
+    [field, type_hint = `bool?`]
+    property two_sided : gmval { get; set; }
+    // World bounds of the navmesh (all six, in your axes). Default: the bounds of the geometry. Set them on a tiled
+    // mesh that will get geometry later outside the first bounds (the tile grid is fixed at build time)
+    [field, type_hint = `real?`]
+    property bounds_min_x : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property bounds_min_y : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property bounds_min_z : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property bounds_max_x : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property bounds_max_y : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property bounds_max_z : gmval { get; set; }
+    // Search nodes of the navmesh's query object (longer paths need more). Default 2048, max 65535
+    [field, type_hint = `int32?`]
+    property max_nodes : gmval { get; set; }
+}
+
+// recast_geom_get_info(geom)
+[global]
+class `[[RecastGeomInfo]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // RecastAxes of the geometry
+    [field] property axes : int32 { get; set; }
+    // Triangle parts (enabled ones), and triangles and vertices in them
+    [field] property parts : int32 { get; set; }
+    [field] property triangles : int32 { get; set; }
+    [field] property vertices : int32 { get; set; }
+    // Area volumes (recast_geom_add_area_*) and off-mesh links (enabled ones)
+    [field] property volumes : int32 { get; set; }
+    [field] property links : int32 { get; set; }
+    // Bounds of the enabled triangles, in the geometry's axes (all 0 when empty)
+    [field] property min_x : real { get; set; }
+    [field] property min_y : real { get; set; }
+    [field] property min_z : real { get; set; }
+    [field] property max_x : real { get; set; }
+    [field] property max_y : real { get; set; }
+    [field] property max_z : real { get; set; }
+}
+
+// recast_navmesh_get_info(navmesh)
+[global]
+class `[[RecastNavMeshInfo]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // RecastMeshKind
+    [field] property kind : int32 { get; set; }
+    // RecastAxes
+    [field] property axes : int32 { get; set; }
+    // Tiles with polygons, the tile grid (tiles_x * tiles_y), polygons and vertices in all tiles
+    [field] property tiles : int32 { get; set; }
+    [field] property tiles_x : int32 { get; set; }
+    [field] property tiles_y : int32 { get; set; }
+    [field] property polys : int32 { get; set; }
+    [field] property verts : int32 { get; set; }
+    // Off-mesh links in the loaded tiles
+    [field] property links : int32 { get; set; }
+    // Obstacles now / at most (obstacle meshes)
+    [field] property obstacles : int32 { get; set; }
+    [field] property max_obstacles : int32 { get; set; }
+    // The config the mesh was built with (defaults filled in)
+    [field] property cell_size : real { get; set; }
+    [field] property cell_height : real { get; set; }
+    [field] property tile_size : int32 { get; set; }
+    [field] property agent_radius : real { get; set; }
+    [field] property agent_height : real { get; set; }
+    [field] property agent_max_climb : real { get; set; }
+    // World bounds of the tile grid, in your axes
+    [field] property min_x : real { get; set; }
+    [field] property min_y : real { get; set; }
+    [field] property min_z : real { get; set; }
+    [field] property max_x : real { get; set; }
+    [field] property max_y : real { get; set; }
+    [field] property max_z : real { get; set; }
+    // Bytes of navmesh data (tiles), and of the tile cache (obstacle meshes)
+    [field] property data_size : real { get; set; }
+    [field] property cache_size : real { get; set; }
+    // Milliseconds the last build (or rebuild) took; triangles it read and those walkable
+    [field] property build_ms : real { get; set; }
+    [field] property input_triangles : int32 { get; set; }
+    [field] property walkable_triangles : int32 { get; set; }
+}
+
+// recast_navmesh_build_async callback argument
+[global]
+class `[[RecastBuildResult]]` prototype Object
+{
+    // true when navmesh is a new navmesh handle
+    [field] property success : bool { get; set; }
+    // RecastError
+    [field] property error : int32 { get; set; }
+    [field] property message : string { get; set; }
+    // The request id recast_navmesh_build_async returned
+    [field] property request : int32 { get; set; }
+    // The new navmesh handle (0 when it failed)
+    [field] property navmesh : int32 { get; set; }
+    [field] property build_ms : real { get; set; }
+}
+
+// A point on the navmesh: recast_find_nearest, recast_random_point*, recast_move_along_surface
+[global]
+class `[[RecastPoint]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // true when a point was found (error == Ok)
+    [field] property found : bool { get; set; }
+    [field] property x : real { get; set; }
+    [field] property y : real { get; set; }
+    [field] property z : real { get; set; }
+    // The polygon under the point (a Detour poly ref; 0 = none)
+    [field] property poly : real { get; set; }
+    // recast_find_nearest: true when the point is right above / below the polygon (not clamped to its edge)
+    [field] property over_poly : bool { get; set; }
+    // Area id of the polygon (0 when none)
+    [field] property area : int32 { get; set; }
+}
+
+// recast_find_path
+[global]
+class `[[RecastPathResult]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // true when a path was written (error == Ok), even a partial one
+    [field] property found : bool { get; set; }
+    // true when the end could not be reached: the path ends at the closest reachable point
+    [field] property partial : bool { get; set; }
+    // Points written to the buffer (16 bytes each), and points the path has (more than count when max_points cut it)
+    [field] property count : int32 { get; set; }
+    [field] property total : int32 { get; set; }
+    // Length of the path along its points
+    [field] property length : real { get; set; }
+    // Polygons along the path (the corridor)
+    [field] property polys : int32 { get; set; }
+    // Where the path starts and ends on the navmesh (the end is the last point)
+    [field] property start_x : real { get; set; }
+    [field] property start_y : real { get; set; }
+    [field] property start_z : real { get; set; }
+    [field] property end_x : real { get; set; }
+    [field] property end_y : real { get; set; }
+    [field] property end_z : real { get; set; }
+}
+
+// recast_raycast: walks a straight line along the navmesh surface from the start towards the end
+[global]
+class `[[RecastRaycastResult]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // true when a wall (navmesh edge) stops the line before the end
+    [field] property hit : bool { get; set; }
+    // Fraction of the line walked, 0-1 (1 = reached the end)
+    [field] property t : real { get; set; }
+    // Where the line stops (the hit point, or the end)
+    [field] property x : real { get; set; }
+    [field] property y : real { get; set; }
+    [field] property z : real { get; set; }
+    // Normal of the wall that was hit (0, 0, 0 when no hit)
+    [field] property nx : real { get; set; }
+    [field] property ny : real { get; set; }
+    [field] property nz : real { get; set; }
+}
+
+// recast_distance_to_wall
+[global]
+class `[[RecastWallResult]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // true when a wall is within max_radius
+    [field] property found : bool { get; set; }
+    // Distance to the nearest wall (max_radius when none)
+    [field] property distance : real { get; set; }
+    // The nearest wall point and its normal (pointing away from the wall)
+    [field] property x : real { get; set; }
+    [field] property y : real { get; set; }
+    [field] property z : real { get; set; }
+    [field] property nx : real { get; set; }
+    [field] property ny : real { get; set; }
+    [field] property nz : real { get; set; }
+}
+
+// Crowd agent settings: recast_crowd_add_agent / recast_crowd_set_agent_params. Every field is optional (unset
+// fields keep their value, or the default when adding)
+[global]
+class `[[RecastAgentParams]]` prototype Object
+{
+    // Default: the navmesh's agent_radius / agent_height
+    [field, type_hint = `real?`]
+    property radius : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property height : gmval { get; set; }
+    // Units per second. Default max_speed: radius * 6, max_acceleration: max_speed * 2.5
+    [field, type_hint = `real?`]
+    property max_speed : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property max_acceleration : gmval { get; set; }
+    // Range to look for neighbours and walls. Default radius * 12
+    [field, type_hint = `real?`]
+    property collision_query_range : gmval { get; set; }
+    // Range of path shortcut checks. Default radius * 30
+    [field, type_hint = `real?`]
+    property path_optimization_range : gmval { get; set; }
+    // How hard agents keep apart (with separation on). Default 2
+    [field, type_hint = `real?`]
+    property separation_weight : gmval { get; set; }
+    // Steering switches. Defaults: all true except separation (false)
+    [field, type_hint = `bool?`]
+    property anticipate_turns : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property obstacle_avoidance : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property separation : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property optimize_visibility : gmval { get; set; }
+    [field, type_hint = `bool?`]
+    property optimize_topology : gmval { get; set; }
+    // Avoidance settings slot 0-7 (slots 0-3 start as low, medium, good, high quality). Default 3
+    [field, type_hint = `int32?`]
+    property avoidance_quality : gmval { get; set; }
+    // Crowd filter slot 0-15 (recast_crowd_set_filter). Default 0
+    [field, type_hint = `int32?`]
+    property filter : gmval { get; set; }
+}
+
+// Obstacle avoidance settings of a crowd slot (recast_crowd_set_avoidance); every field is optional
+[global]
+class `[[RecastAvoidanceParams]]` prototype Object
+{
+    [field, type_hint = `real?`]
+    property vel_bias : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property weight_desired_velocity : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property weight_current_velocity : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property weight_side : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property weight_time_of_impact : gmval { get; set; }
+    [field, type_hint = `real?`]
+    property horizon_time : gmval { get; set; }
+    [field, type_hint = `int32?`]
+    property grid_size : gmval { get; set; }
+    [field, type_hint = `int32?`]
+    property adaptive_divisions : gmval { get; set; }
+    [field, type_hint = `int32?`]
+    property adaptive_rings : gmval { get; set; }
+    [field, type_hint = `int32?`]
+    property adaptive_depth : gmval { get; set; }
+}
+
+// recast_crowd_get_agent
+[global]
+class `[[RecastAgent]]` prototype Object
+{
+    [field] property error : int32 { get; set; }
+    // false for a free slot
+    [field] property active : bool { get; set; }
+    // RecastAgentState, RecastTargetState
+    [field] property state : int32 { get; set; }
+    [field] property target_state : int32 { get; set; }
+    [field] property x : real { get; set; }
+    [field] property y : real { get; set; }
+    [field] property z : real { get; set; }
+    // Velocity (units per second) and speed
+    [field] property vx : real { get; set; }
+    [field] property vy : real { get; set; }
+    [field] property vz : real { get; set; }
+    [field] property speed : real { get; set; }
+    // The move target (when target_state is Valid or Requesting...)
+    [field] property target_x : real { get; set; }
+    [field] property target_y : real { get; set; }
+    [field] property target_z : real { get; set; }
+    // Ground distance to the target, -1 without a target. Stop or give a new target when it is below the radius
+    [field] property remaining : real { get; set; }
+    // true when the target cannot be reached (the agent walks to the closest point)
+    [field] property partial : bool { get; set; }
+    // Neighbours the agent is steering around
+    [field] property neighbours : int32 { get; set; }
+    [field] property poly : real { get; set; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// General
+// ---------------------------------------------------------------------------------------------------------------------
+
+// "GMRecast 1.0.0 (recastnavigation 1.6.0+9f4ce64)"
+[global, bind = typed_gml]
+function recast_get_version() : string;
+
+// RecastError of the last call (Ok when it worked)
+[global, bind = typed_gml]
+function recast_last_error_code() : int32;
+
+// Message of the last call that failed ("" after a call that worked)
+[global, bind = typed_gml]
+function recast_last_error() : string;
+
+// true while `handle` is a live geometry, navmesh, filter or crowd handle
+[global, bind = typed_gml]
+function recast_is_valid(handle : int32) : bool;
+
+// Destroys every geometry, navmesh, filter and crowd and waits for running async builds (their callbacks are not
+// called). Also runs by itself when the game ends
+[global, finish_fn, bind = typed_gml]
+function recast_destroy_all() : unit;
+
+// Seeds the random generator of recast_random_point* (it starts from the clock)
+[global, bind = typed_gml]
+function recast_set_seed(seed : real) : unit;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Geometry: the triangles, area volumes and off-mesh links a navmesh is built from
+// ---------------------------------------------------------------------------------------------------------------------
+
+// A new, empty geometry. Returns a handle or a negative RecastError
+[global, bind = typed_gml]
+function recast_geom_create() : int32;
+
+[global, bind = typed_gml]
+function recast_geom_destroy(geom : int32) : int32;
+
+// Removes everything from a geometry (the axes, transform and area flags stay)
+[global, bind = typed_gml]
+function recast_geom_clear(geom : int32) : int32;
+
+// The axes (RecastAxes) of every position given to this geometry; set it before adding anything. Default ZDown.
+// recast_navmesh_build uses the geometry's axes unless the config says otherwise
+[global, bind = typed_gml]
+function recast_geom_set_axes(geom : int32, axes : int32) : int32;
+
+// A matrix applied to the positions of the triangles, boxes and rects added after this call (GameMaker's
+// 16-number layout: matrix_build(...) or matrix_get(...); GMRecast_Tools' recast_geom_set_matrix(geom, m) passes
+// an array). Area volumes and links are not transformed. A mirroring matrix flips the triangles' winding for you
+[global, bind = typed_gml]
+function recast_geom_set_transform(geom : int32, m0 : real, m1 : real, m2 : real, m3 : real, m4 : real, m5 : real,
+    m6 : real, m7 : real, m8 : real, m9 : real, m10 : real, m11 : real, m12 : real, m13 : real, m14 : real, m15 : real) : int32;
+
+// Back to no transform
+[global, bind = typed_gml]
+function recast_geom_reset_transform(geom : int32) : int32;
+
+// Adds a triangle list from a buffer: vertex_count vertices (3 per triangle), `stride` bytes apart, starting at
+// `offset`, each starting with its position as 3 f32 (x, y, z). This is the layout of a GameMaker vertex buffer
+// whose format starts with vertex_format_add_position_3d() (buffer_create_from_vertex_buffer gives such a buffer;
+// stride = the format's size, e.g. 36 for position 3d + normal + texcoord + colour).
+// area: the area id (1-63) of walkable triangles (0 = never walkable). Returns a part id (> 0) or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_triangles(geom : int32, [type_hint = buffer] buffer : gmval, offset : int32, vertex_count : int32,
+    stride : int32, area : int32) : int32;
+
+// Like recast_geom_add_triangles for 2D positions (2 f32 on the ground plane: x/y, or x/z for YUp) at the given
+// height (z, or y for YUp)
+[global, bind = typed_gml]
+function recast_geom_add_triangles_2d(geom : int32, [type_hint = buffer] buffer : gmval, offset : int32,
+    vertex_count : int32, stride : int32, height : real, area : int32) : int32;
+
+// An indexed triangle mesh: vertex_count positions (3 f32 at the start of each `stride`-byte vertex) and
+// index_count indices (index_size 2 = u16, 4 = u32; 3 per triangle). Returns a part id or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_indexed(geom : int32, [type_hint = buffer] vertices : gmval, vertex_offset : int32,
+    vertex_count : int32, stride : int32, [type_hint = buffer] indices : gmval, index_offset : int32,
+    index_count : int32, index_size : int32, area : int32) : int32;
+
+// A solid box between two corners (12 triangles, top facing up). Returns a part id or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_box(geom : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real,
+    area : int32) : int32;
+
+// A flat ground rectangle (2 triangles facing up) between (a1, b1) and (a2, b2) on the ground plane (x/y for ZDown
+// and ZUp, x/z for YUp) at `height` (z for ZDown / ZUp, y for YUp). For 2D floors. Returns a part id or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_rect(geom : int32, a1 : real, b1 : real, a2 : real, b2 : real, height : real,
+    area : int32) : int32;
+
+// Marks the navmesh inside an axis-aligned box with an area id (0 = cut a hole: not walkable). Applied after the
+// triangles, in the order added. Returns a part id or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_area_box(geom : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real,
+    area : int32) : int32;
+
+// Marks the navmesh inside a convex polygon with an area id (0 = hole). point_count points (3-255) as 2 f32 each on
+// the ground plane, between heights h1 and h2. Returns a part id or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_area_polygon(geom : int32, [type_hint = buffer] buffer : gmval, offset : int32,
+    point_count : int32, h1 : real, h2 : real, area : int32) : int32;
+
+// An off-mesh link (a jump, ladder, door or teleport) from (x1, y1, z1) to (x2, y2, z2). Both ends must be within
+// `radius` of the navmesh. bidirectional: false = only from the first point. area (1-63) and flags (1-65535) go to
+// its polygon like any other. Returns a part id or a RecastError
+[global, bind = typed_gml]
+function recast_geom_add_link(geom : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real,
+    radius : real, bidirectional : bool, area : int32, flags : int32) : int32;
+
+// Removes a part (triangles, area volume or link) by the id an add function returned
+[global, bind = typed_gml]
+function recast_geom_remove(geom : int32, part : int32) : int32;
+
+// Leaves a part out of the next builds (or puts it back), without removing it. For doors, bridges and other level
+// changes: then rebuild the tiles around it (recast_navmesh_rebuild_area)
+[global, bind = typed_gml]
+function recast_geom_set_enabled(geom : int32, part : int32, enabled : bool) : int32;
+
+// The polygon flags (0-65535) that polygons of an area get when built from this geometry. Default 1 for every area.
+// Filters include / exclude polygons by flags (recast_filter_set_include_flags...)
+[global, bind = typed_gml]
+function recast_geom_set_area_flags(geom : int32, area : int32, flags : int32) : int32;
+
+[global, bind = typed_gml, type_hint = `RecastGeomInfo`]
+function recast_geom_get_info(geom : int32) : gmval;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Navmeshes
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Builds a navmesh from a geometry (RecastConfig or undefined for the defaults). Returns a navmesh handle or a
+// RecastError. Takes milliseconds to seconds depending on the level size and cell_size: see recast_navmesh_build_async
+[global, bind = typed_gml]
+function recast_navmesh_build(geom : int32, [type_hint = `RecastConfig?`] config : gmval) : int32;
+
+// Builds on a worker thread (the geometry is copied first: change it freely afterwards). Returns a request id (> 0)
+// or a RecastError; callback(RecastBuildResult) runs exactly once on a later step (not after recast_destroy_all)
+[global, bind = typed_gml]
+function recast_navmesh_build_async(geom : int32, [type_hint = `RecastConfig?`] config : gmval, callback : func) : int32;
+
+// Destroys a navmesh. Crowds on it keep working until they are destroyed
+[global, bind = typed_gml]
+function recast_navmesh_destroy(navmesh : int32) : int32;
+
+[global, bind = typed_gml, type_hint = `RecastNavMeshInfo`]
+function recast_navmesh_get_info(navmesh : int32) : gmval;
+
+// Rebuilds the tiles (Tiled and Obstacles meshes) that overlap a box from the geometry as it is now. Returns the
+// number of tiles rebuilt (>= 0) or a RecastError. Agents of crowds on the mesh find their way again by themselves
+[global, bind = typed_gml]
+function recast_navmesh_rebuild_area(navmesh : int32, geom : int32, x1 : real, y1 : real, z1 : real, x2 : real,
+    y2 : real, z2 : real) : int32;
+
+// Rebuilds one tile (tx, ty: 0 to tiles_x - 1, tiles_y - 1). Returns Ok or a RecastError
+[global, bind = typed_gml]
+function recast_navmesh_rebuild_tile(navmesh : int32, geom : int32, tx : int32, ty : int32) : int32;
+
+// Removes one tile's polygons (rebuild it to bring it back)
+[global, bind = typed_gml]
+function recast_navmesh_remove_tile(navmesh : int32, tx : int32, ty : int32) : int32;
+
+// The tile column / row of a position (-1 outside the grid)
+[global, bind = typed_gml]
+function recast_navmesh_tile_x(navmesh : int32, x : real, y : real, z : real) : int32;
+
+[global, bind = typed_gml]
+function recast_navmesh_tile_y(navmesh : int32, x : real, y : real, z : real) : int32;
+
+// Obstacle meshes: applies added / removed obstacles (rebuilds the touched tiles, a few per call). Call it every
+// step (recast_crowd_update does not). Returns 1 when everything is up to date, 0 while work is left, or a RecastError.
+// Other kinds of mesh return 1
+[global, bind = typed_gml]
+function recast_navmesh_update(navmesh : int32, dt : real) : int32;
+
+// Box size of the search for the nearest polygon around the points given to queries and crowds (start / end of
+// paths, targets...): `horizontal` on the ground plane and `vertical` up and down from the point.
+// Default: agent_radius * 4 and agent_height * 2
+[global, bind = typed_gml]
+function recast_navmesh_set_query_extents(navmesh : int32, horizontal : real, vertical : real) : int32;
+
+// Sets the flags of every polygon of an area (e.g. an area id per door: 0 = closed for filters that include flag 1).
+// Also used for tiles built later. Returns the number of polygons changed or a RecastError
+[global, bind = typed_gml]
+function recast_navmesh_set_area_flags(navmesh : int32, area : int32, flags : int32) : int32;
+
+// Bytes recast_navmesh_save needs (or a RecastError)
+[global, bind = typed_gml]
+function recast_navmesh_save_size(navmesh : int32) : int32;
+
+// Writes the navmesh (its tiles, or for obstacle meshes its tile cache and its obstacles) into a buffer at offset.
+// Returns the bytes written or a RecastError (BufferTooSmall). The bytes come from the extension, so the buffer's
+// used size does not grow: call buffer_set_used_size(buffer, offset + bytes) before buffer_save, or use
+// GMRecast_Tools' recast_navmesh_save_file
+[global, bind = typed_gml]
+function recast_navmesh_save(navmesh : int32, [type_hint = buffer] buffer : gmval, offset : int32) : int32;
+
+// Loads a navmesh written by recast_navmesh_save. Saved obstacles are added again (with new ids). Returns a
+// navmesh handle or a RecastError (InvalidData for damaged, cut or foreign data)
+[global, bind = typed_gml]
+function recast_navmesh_load([type_hint = buffer] buffer : gmval, offset : int32, size : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Polygons
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Flags / area of one polygon (a poly ref from RecastPoint.poly). Getters return -1 for an invalid poly
+[global, bind = typed_gml]
+function recast_poly_get_flags(navmesh : int32, poly : real) : int32;
+
+[global, bind = typed_gml]
+function recast_poly_set_flags(navmesh : int32, poly : real, flags : int32) : int32;
+
+[global, bind = typed_gml]
+function recast_poly_get_area(navmesh : int32, poly : real) : int32;
+
+[global, bind = typed_gml]
+function recast_poly_set_area(navmesh : int32, poly : real, area : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Obstacles (navmeshes built with config.obstacles = true; applied by recast_navmesh_update)
+// ---------------------------------------------------------------------------------------------------------------------
+
+// An upright cylinder standing on (x, y, z). Returns an obstacle id (> 0) or a RecastError
+[global, bind = typed_gml]
+function recast_obstacle_add_cylinder(navmesh : int32, x : real, y : real, z : real, radius : real, height : real) : real;
+
+// An axis-aligned box between two corners. Returns an obstacle id (> 0) or a RecastError
+[global, bind = typed_gml]
+function recast_obstacle_add_box(navmesh : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real) : real;
+
+// A box centred on (x, y, z) with half sizes along your axes, turned `angle` degrees around the up axis (the same
+// direction as point_direction / image_angle). Returns an obstacle id (> 0) or a RecastError
+[global, bind = typed_gml]
+function recast_obstacle_add_oriented_box(navmesh : int32, x : real, y : real, z : real, half_x : real, half_y : real,
+    half_z : real, angle : real) : real;
+
+[global, bind = typed_gml]
+function recast_obstacle_remove(navmesh : int32, obstacle : real) : int32;
+
+// Removes every obstacle. Returns how many, or a RecastError
+[global, bind = typed_gml]
+function recast_obstacle_remove_all(navmesh : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Filters: which polygons queries may use and what each area costs. Filter 0 is the default filter (every area
+// costs 1, every polygon with any flag allowed); it can be passed wherever a filter is asked for
+// ---------------------------------------------------------------------------------------------------------------------
+
+[global, bind = typed_gml]
+function recast_filter_create() : int32;
+
+[global, bind = typed_gml]
+function recast_filter_destroy(filter : int32) : int32;
+
+// Cost multiplier of an area (0-63) for paths: 1 = normal, 10 = avoid (e.g. water). Must be >= 0
+[global, bind = typed_gml]
+function recast_filter_set_area_cost(filter : int32, area : int32, cost : real) : int32;
+
+[global, bind = typed_gml]
+function recast_filter_get_area_cost(filter : int32, area : int32) : real;
+
+// Polygons are used when (flags & include) != 0 and (flags & exclude) == 0. Default include 0xffff, exclude 0
+[global, bind = typed_gml]
+function recast_filter_set_include_flags(filter : int32, flags : int32) : int32;
+
+[global, bind = typed_gml]
+function recast_filter_set_exclude_flags(filter : int32, flags : int32) : int32;
+
+[global, bind = typed_gml]
+function recast_filter_get_include_flags(filter : int32) : int32;
+
+[global, bind = typed_gml]
+function recast_filter_get_exclude_flags(filter : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------------------------------------------------
+
+// The nearest point on the navmesh to (x, y, z), searching a box of half sizes `horizontal` x `vertical`
+[global, bind = typed_gml, type_hint = `RecastPoint`]
+function recast_find_nearest(navmesh : int32, x : real, y : real, z : real, horizontal : real, vertical : real,
+    filter : int32) : gmval;
+
+// Finds a path and writes up to max_points points into the buffer at offset, 16 bytes each:
+// x, y, z as f32, then u8 RecastPointFlags, u8 area id, u16 0. The start and end are moved onto the navmesh first
+// (within the navmesh's query extents). options: RecastPathOptions. Returns a RecastPathResult
+[global, bind = typed_gml, type_hint = `RecastPathResult`]
+function recast_find_path(navmesh : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real,
+    filter : int32, [type_hint = buffer] buffer : gmval, offset : int32, max_points : int32, options : int32) : gmval;
+
+// Walks a straight line on the navmesh: has the start a clear line of sight to the end along the ground?
+[global, bind = typed_gml, type_hint = `RecastRaycastResult`]
+function recast_raycast(navmesh : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real,
+    filter : int32) : gmval;
+
+// A random point anywhere on the navmesh (chosen by area, so every spot is as likely)
+[global, bind = typed_gml, type_hint = `RecastPoint`]
+function recast_random_point(navmesh : int32, filter : int32) : gmval;
+
+// A random point reachable from (x, y, z) about `radius` away at most
+[global, bind = typed_gml, type_hint = `RecastPoint`]
+function recast_random_point_around(navmesh : int32, x : real, y : real, z : real, radius : real, filter : int32) : gmval;
+
+// Moves from the start towards the end along the navmesh surface, sliding along walls: where a character
+// controlled by the player ends up (keeps it on the navmesh)
+[global, bind = typed_gml, type_hint = `RecastPoint`]
+function recast_move_along_surface(navmesh : int32, x1 : real, y1 : real, z1 : real, x2 : real, y2 : real, z2 : real,
+    filter : int32) : gmval;
+
+// The nearest wall (navmesh edge) within max_radius of a point
+[global, bind = typed_gml, type_hint = `RecastWallResult`]
+function recast_distance_to_wall(navmesh : int32, x : real, y : real, z : real, max_radius : real, filter : int32) : gmval;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Crowds: agents that walk to targets on a navmesh, avoiding each other
+// ---------------------------------------------------------------------------------------------------------------------
+
+// A crowd of up to max_agents agents (1-1000) no wider than max_agent_radius. Returns a handle or a RecastError
+[global, bind = typed_gml]
+function recast_crowd_create(navmesh : int32, max_agents : int32, max_agent_radius : real) : int32;
+
+[global, bind = typed_gml]
+function recast_crowd_destroy(crowd : int32) : int32;
+
+// Copies a filter's settings into the crowd's filter slot (0-15) that agents pick with RecastAgentParams.filter
+[global, bind = typed_gml]
+function recast_crowd_set_filter(crowd : int32, slot : int32, filter : int32) : int32;
+
+// Changes obstacle avoidance settings slot 0-7 (RecastAgentParams.avoidance_quality picks one). Slots 0-3 start as
+// low / medium / good / high quality
+[global, bind = typed_gml]
+function recast_crowd_set_avoidance(crowd : int32, slot : int32, [type_hint = `RecastAvoidanceParams`] params : gmval) : int32;
+
+// Adds an agent at (x, y, z) (moved onto the navmesh). Returns the agent index (>= 0) or a RecastError
+[global, bind = typed_gml]
+function recast_crowd_add_agent(crowd : int32, x : real, y : real, z : real, [type_hint = `RecastAgentParams?`] params : gmval) : int32;
+
+[global, bind = typed_gml]
+function recast_crowd_remove_agent(crowd : int32, agent : int32) : int32;
+
+// Changes the fields that are set in params
+[global, bind = typed_gml]
+function recast_crowd_set_agent_params(crowd : int32, agent : int32, [type_hint = `RecastAgentParams`] params : gmval) : int32;
+
+// Sends an agent to a point (moved onto the navmesh first). Returns Ok or NotFound
+[global, bind = typed_gml]
+function recast_crowd_set_target(crowd : int32, agent : int32, x : real, y : real, z : real) : int32;
+
+// Sends every agent to a point. Returns how many agents got the target, or a RecastError
+[global, bind = typed_gml]
+function recast_crowd_set_target_all(crowd : int32, x : real, y : real, z : real) : int32;
+
+// Steers an agent by velocity (units per second) instead of a target: for player-controlled agents
+[global, bind = typed_gml]
+function recast_crowd_set_velocity(crowd : int32, agent : int32, vx : real, vy : real, vz : real) : int32;
+
+// Stops an agent (drops its target)
+[global, bind = typed_gml]
+function recast_crowd_stop(crowd : int32, agent : int32) : int32;
+
+// Moves an agent to (x, y, z) at once (it keeps its params and drops its target)
+[global, bind = typed_gml]
+function recast_crowd_teleport(crowd : int32, agent : int32, x : real, y : real, z : real) : int32;
+
+// Moves every agent by dt seconds (pass delta_time / 1000000; values above 0.1 are cut to 0.1). Returns the active
+// agent count or a RecastError
+[global, bind = typed_gml]
+function recast_crowd_update(crowd : int32, dt : real) : int32;
+
+[global, bind = typed_gml, type_hint = `RecastAgent`]
+function recast_crowd_get_agent(crowd : int32, agent : int32) : gmval;
+
+// Active agents now, and the crowd's capacity
+[global, bind = typed_gml]
+function recast_crowd_agent_count(crowd : int32) : int32;
+
+[global, bind = typed_gml]
+function recast_crowd_max_agents(crowd : int32) : int32;
+
+// Writes every agent slot (0 to max_agents - 1) into a buffer at offset, 32 bytes each: x, y, z, vx, vy, vz,
+// remaining (f32; remaining as in RecastAgent), then u8 active, u8 RecastAgentState, u8 RecastTargetState,
+// u8 flags (1 = partial path). Returns the number of slots written or a RecastError (BufferTooSmall: needs
+// max_agents * 32 bytes). The fast way to move many instances each step
+[global, bind = typed_gml]
+function recast_crowd_read_agents(crowd : int32, [type_hint = buffer] buffer : gmval, offset : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Debug drawing: geometry for vertex_create_buffer_from_buffer_ext with a format of vertex_format_add_position_3d()
+// + vertex_format_add_colour() (16 bytes per vertex: x, y, z as f32, colour as u32 ABGR). GMRecast_Tools'
+// recast_debug_vertex_buffer does both calls and makes the vertex buffer
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Builds debug geometry (RecastDebugWhat, RecastDebugFlags) for a navmesh, geometry or crowd handle and keeps it.
+// Returns its size in bytes (16 per vertex; 0 = nothing to draw) or a RecastError
+[global, bind = typed_gml]
+function recast_debug_build(handle : int32, what : int32, flags : int32) : int32;
+
+// Copies the geometry recast_debug_build made into a buffer at offset. Returns the vertex count or a RecastError
+[global, bind = typed_gml]
+function recast_debug_read([type_hint = buffer] buffer : gmval, offset : int32) : int32;
+
+// Colour and alpha (0-1) of an area in NavMeshTriangles (default: a palette; area 1 = blue)
+[global, bind = typed_gml]
+function recast_debug_set_area_color(area : int32, colour : real, alpha : real) : int32;
