@@ -17,6 +17,12 @@ cmake_minimum_required(VERSION 3.18)
 enable_language(C)
 add_library(ext_third_party INTERFACE)
 
+# __FILE__ must not put the folders of the computer that builds into the library
+if(NOT MSVC)
+  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+  target_compile_options(ext_third_party INTERFACE "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+endif()
+
 set(RN_ROOT "${CMAKE_CURRENT_LIST_DIR}/recastnavigation")
 set(FASTLZ_ROOT "${CMAKE_CURRENT_LIST_DIR}/fastlz")
 if(NOT EXISTS "${RN_ROOT}/Recast/Include/Recast.h" OR NOT EXISTS "${FASTLZ_ROOT}/fastlz.c")
