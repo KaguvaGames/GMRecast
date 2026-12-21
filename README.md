@@ -159,6 +159,11 @@ our code is in `source/src/native` and `source/third_party` (recastnavigation at
   `cmake --build out/build/ios-xcframework-native-release --target package_ios_xcframework`.
 - Linux: preset `linux-clang-x64-release`; `tools/linux_build.sh` builds it on the Ubuntu VM and copies it back.
 
+## Support
+
+GMRecast is free, also in games that you sell (see the licence). If it helps your game, you can support Kaguva Games
+on Ko-fi: https://ko-fi.com/kaguva. Tips pay for new extensions and test devices. They are never required.
+
 ## Licences
 
 GMRecast: free to use, also in games you sell. Your game's credits must say "Uses GMRecast by Kaguva Games". See [LICENSE](LICENSE).
