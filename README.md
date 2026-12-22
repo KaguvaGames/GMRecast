@@ -23,10 +23,12 @@ navmesh in room coordinates).
 |---|---|---|
 | Windows x64 | yes (MSVC 2022, no warnings) | demo autotest **PASS** (97 self-checks + 10 page checks), Windows PC, runtime 2024.14.4.268 |
 | macOS (x86_64 + arm64) | yes (strict warnings, none) | demo autotest **PASS**, Mac mini (arm64), runtime 2024.14.4.268 |
-| Android (arm64-v8a, armeabi-v7a, x86_64) | yes (NDK r27c, 16 KB page aligned) | arm64-v8a: demo autotest **PASS** (97 + 10), Android 15 emulator; armeabi-v7a, x86_64 and real phones not run |
-| iOS (device arm64, simulator arm64 + x86_64) | yes (xcframework, Recast/Detour inside) | not run on a device |
+| Android (arm64-v8a, armeabi-v7a, x86_64) | yes (NDK r27c, 16 KB page aligned) | arm64-v8a: demo autotest **PASS** (97 + 10) on a real Pixel 9 (Android 17, 2026-12-22) and the Android 15 emulator |
+| iOS (device arm64, simulator arm64 + x86_64) | yes (xcframework, Recast/Detour inside) | real iPhone 13: demo autotest **PASS** (2026-12-12); simulator not run |
 | Linux x64 | yes (clang, Ubuntu 22.04 libraries, no warnings) | demo autotest **PASS** (97 + 10), Ubuntu 24.04 VM, runtime 2024.14.4.268 |
 | HTML5 | not supported | see below |
+
+Never tried: Android armeabi-v7a and x86_64 libraries (built, no device), the iOS simulator, a real Ubuntu 22.04 machine.
 
 HTML5: the extension is C++ only. A web version would need recastnavigation compiled to WebAssembly (as
 recast-navigation-js does) behind a hand-written JS file speaking the extgen wire format. Not done.
