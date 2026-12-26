@@ -17,6 +17,20 @@ navmesh in room coordinates).
 - Debug geometry for a vertex buffer: the navmesh (by area or tile), its edges and links, the input triangles,
   the crowd (agents, corners, velocities).
 
+## When to use it
+
+**A good choice for:**
+
+- Finding the way in 3D levels with ramps, bridges, doors and jumps.
+- Crowds that walk around each other: 500 characters took 3.3 ms a step on our Windows PC.
+- Many path searches on a big 2D map: 100 searches took 2.1 ms, against 14.1 ms with mp_grid.
+
+**Better with something else:**
+
+- Small 2D maps or maps that change all the time: mp_grid is built in and ready in 1.3 ms, against 107 ms in our test.
+- Web games: it doesn't run in HTML5, but GameMaker's mp_grid does.
+- Enemies that only walk around a few obstacles: mp_potential_step needs no map and no extension.
+
 ## Status
 
 | Platform | Built | Verified |
