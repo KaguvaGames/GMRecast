@@ -17,6 +17,19 @@ autotest = environment_get_variable("GMRECAST_AUTOTEST") != "";
 for (var _i = 0; _i < parameter_count(); _i++) if (parameter_string(_i) == "-autotest") autotest = true;
 // phones have neither: tools/windows/rc_apk.ps1 -Autotest puts this included file in the build
 if (file_exists("gmrecast_run_autotest.txt")) autotest = true;
+// GMRECAST_BENCH=1 or -bench: the speed benchmark only (rc_run_bench), written to gmrecast_bench_log.txt, then quits
+bench = environment_get_variable("GMRECAST_BENCH") != "";
+for (var _i = 0; _i < parameter_count(); _i++) if (parameter_string(_i) == "-bench") bench = true;
+if (bench && global.rc_ok)
+{
+    autotest = false;
+    var _bl = rc_run_bench();
+    var _bf = file_text_open_write(game_save_id + "gmrecast_bench_log.txt");
+    file_text_write_string(_bf, "GMRecast bench " + recast_get_version() + " os=" + string(os_type)); file_text_writeln(_bf);
+    for (var _i = 0; _i < array_length(_bl); _i++) { show_debug_message("[GMRecast] " + _bl[_i]); file_text_write_string(_bf, _bl[_i]); file_text_writeln(_bf); }
+    file_text_close(_bf);
+    game_end();
+}
 autotest_rooms = [rm_rc_level, rm_rc_crowd, rm_rc_topdown, rm_rc_tests];
 autotest_frames = [420, 600, 200, 60];
 autotest_index = -1;

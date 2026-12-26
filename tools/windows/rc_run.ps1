@@ -1,6 +1,6 @@
 # Builds the GMRecast demo with Igor and runs its autotest (GMRECAST_AUTOTEST=1). Must run in the desktop session
 # (see rc_task.ps1). Usage: rc_run.ps1 -Root <repo folder> -Work <scratch folder>
-param([string]$Root = (Resolve-Path "$PSScriptRoot\..\..").Path, [string]$Work = 'C:\gmx\gmrecast\work')
+param([string]$Root = (Resolve-Path "$PSScriptRoot\..\..").Path, [string]$Work = 'C:\gmx\gmrecast\work', [switch]$Bench)
 $ErrorActionPreference = 'Continue'
 $proj = "$Root\source\GMRecast_gml\GMRecast.yyp"
 $out = "$Work\out"
@@ -31,10 +31,11 @@ Expand-Archive "$Work\game.zip" -DestinationPath $bin -Force
 Get-ChildItem $bin -Filter *.dll | ForEach-Object { "  bin: $($_.Name) $($_.Length)" }
 $save = Join-Path $env:LOCALAPPDATA 'GMRecast'
 Get-ChildItem $save -Filter 'gmrecast_autotest_*' -ErrorAction SilentlyContinue | Remove-Item -Force
-$env:GMRECAST_AUTOTEST = '1'
+if ($Bench) { $env:GMRECAST_BENCH = '1' } else { $env:GMRECAST_AUTOTEST = '1' }
 $p = Start-Process -FilePath $runner -ArgumentList "-game `"$bin\data.win`" -debugoutput `"$out\runner.log`"" -WorkingDirectory $bin -PassThru
 if (-not $p.WaitForExit(240000)) { $p.Kill(); 'TIMEOUT' }
 "exit code: $($p.ExitCode)"
 Get-ChildItem $save -Filter 'gmrecast_autotest_*' -ErrorAction SilentlyContinue | Copy-Item -Destination $out
-if (Test-Path "$out\gmrecast_autotest_log.txt") { Get-Content "$out\gmrecast_autotest_log.txt" } else { 'NO gmrecast_autotest_log.txt' }
+if ($Bench) { Copy-Item "$save\gmrecast_bench_log.txt" $out -ErrorAction SilentlyContinue; if (Test-Path "$out\gmrecast_bench_log.txt") { Get-Content "$out\gmrecast_bench_log.txt" } else { 'NO gmrecast_bench_log.txt' } }
+elseif (Test-Path "$out\gmrecast_autotest_log.txt") { Get-Content "$out\gmrecast_autotest_log.txt" } else { 'NO gmrecast_autotest_log.txt' }
 Select-String -Path "$out\runner.log" -Pattern 'ERROR|exception|Exception|not found|failed to load' | ForEach-Object { $_.Line } | Select-Object -First 30

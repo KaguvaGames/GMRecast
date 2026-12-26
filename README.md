@@ -33,6 +33,27 @@ Never tried: Android armeabi-v7a and x86_64 libraries (built, no device), the iO
 HTML5: the extension is C++ only. A web version would need recastnavigation compiled to WebAssembly (as
 recast-navigation-js does) behind a hand-written JS file speaking the extgen wire format. Not done.
 
+## Speed
+
+Windows PC, VM build, runtime 2024.14.4.268; median of 5-10 rounds after a warm-up; lower is better.
+Same 2D map for both: 1920 x 1920 px, 40 random walls, agent radius 10 px. GameMaker's column is its own `mp_grid`
+(16 px cells, walls grown by the radius).
+
+| Case | GMRecast | GameMaker (mp_grid) |
+|---|---|---|
+| Build the map's navigation data | 107 ms | 1.3 ms |
+| 100 path searches (same point pairs, all found) | 2.1 ms | 14.1 ms |
+| Crowd step, 100 agents (avoidance + steering) | 0.49 ms | no built-in equivalent |
+| Crowd step, 500 agents | 3.3 ms | no built-in equivalent |
+| Add a temporary obstacle (tiles rebuilt) | 0.14 ms | 0.001 ms (mark cells) |
+
+They don't do the same work. Recast voxelises the floor (4 px cells here) into a polygon mesh, once: building is
+about 80x slower than filling a grid, so build big levels once, save them (`recast_navmesh_save` / `recast_navmesh_save_file`) or use
+`recast_navmesh_build_async`. Its paths are corner to corner (4.2 points, 994 px on average) where `mp_grid_path`
+steps cell by cell (56.9 points, 1050 px), and searching is about 7x faster. Crowds have no GameMaker equivalent.
+Repeat it: `GMRECAST_BENCH=1` (or `-bench`) runs `rc_run_bench()` and writes `gmrecast_bench_log.txt` to the save
+folder; on the Windows PC `tools/windows/rc_task.ps1 -Bench`.
+
 ## Quick start (3D)
 
 ```gml

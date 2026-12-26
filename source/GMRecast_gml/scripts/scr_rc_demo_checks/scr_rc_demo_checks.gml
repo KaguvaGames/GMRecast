@@ -529,3 +529,144 @@ function rc_run_checks()
     _add("checks time", true, string((get_timer() - _t0) / 1000) + " ms");
     return _res;
 }
+
+/// Speed benchmark (GMRECAST_BENCH=1 or the argument -bench): GMRecast against GameMaker's own mp_grid on the same
+/// 2D map (1920 x 1920 px, 40 walls, agent radius 10 px). Every case is warmed up, then timed in several rounds; the
+/// median round is reported. Returns an array of log lines. Note the difference: Recast builds a polygon mesh of the
+/// floor (cell 4 px) and its paths are smooth corners; mp_grid is a grid of 16 px cells and its paths step cell by cell.
+function rc_run_bench()
+{
+    var _lines = [];
+    var _median = function(_a) { array_sort(_a, true); return _a[array_length(_a) div 2]; };
+    var _ms = function(_us) { return string_format(_us / 1000, 1, 3) + " ms"; };
+    var _S = 1920, _R = 10, _CELL = 16;
+    random_set_seed(7);
+    var _walls = [];
+    for (var _i = 0; _i < 40; _i++)
+    {
+        var _w = irandom_range(20, 220), _h = irandom_range(20, 220);
+        var _x = irandom_range(40, _S - 40 - _w), _y = irandom_range(40, _S - 40 - _h);
+        array_push(_walls, [_x, _y, _x + _w, _y + _h]);
+    }
+    var _geom = recast_geom_create();
+    recast_geom_add_rect(_geom, 0, 0, _S, _S, 0, 1);
+    for (var _i = 0; _i < 40; _i++) { var _w = _walls[_i]; recast_geom_add_box(_geom, _w[0], _w[1], -50, _w[2], _w[3], 0, 0); }
+    var _cfg = rc_topdown_config();   // cell 4 px, agent radius 10 px
+
+    // 1. building the navigation data for the map
+    var _t = [], _nav = 0;
+    for (var _r = 0; _r < 6; _r++)
+    {
+        if (_nav > 0) recast_navmesh_destroy(_nav);
+        var _t0 = get_timer(); _nav = recast_navmesh_build(_geom, _cfg); var _dt = get_timer() - _t0;
+        if (_r > 0) array_push(_t, _dt);
+    }
+    var _build_rc = _median(_t);
+    _t = []; var _grid = -1;
+    for (var _r = 0; _r < 6; _r++)
+    {
+        if (_grid >= 0) mp_grid_destroy(_grid);
+        var _t0 = get_timer();
+        _grid = mp_grid_create(0, 0, _S div _CELL, _S div _CELL, _CELL, _CELL);
+        for (var _i = 0; _i < 40; _i++)
+        {
+            var _w = _walls[_i];
+            // cells the agent's centre must not enter (wall grown by the agent's radius)
+            for (var _cx = floor((_w[0] - _R) / _CELL); _cx <= floor((_w[2] + _R) / _CELL); _cx++)
+            for (var _cy = floor((_w[1] - _R) / _CELL); _cy <= floor((_w[3] + _R) / _CELL); _cy++)
+                mp_grid_add_cell(_grid, _cx, _cy);
+        }
+        var _dt = get_timer() - _t0;
+        if (_r > 0) array_push(_t, _dt);
+    }
+    var _build_gm = _median(_t);
+    array_push(_lines, $"bench build: recast {_ms(_build_rc)} mp_grid {_ms(_build_gm)}");
+
+    // 2. 100 path searches between the same random points (free in both)
+    var _pts = [], _guard = 0;
+    while (array_length(_pts) < 200 && _guard++ < 100000)
+    {
+        var _px = random_range(30, _S - 30), _py = random_range(30, _S - 30);
+        if (mp_grid_get_cell(_grid, _px div _CELL, _py div _CELL) != 0) continue;
+        var _ok = true;
+        for (var _i = 0; _i < 40; _i++) { var _w = _walls[_i]; if (_px > _w[0] - _R - 8 && _px < _w[2] + _R + 8 && _py > _w[1] - _R - 8 && _py < _w[3] + _R + 8) { _ok = false; break; } }
+        if (_ok) array_push(_pts, [_px, _py]);
+    }
+    var _pb = buffer_create(256 * 16, buffer_fixed, 1);
+    var _path = path_add();
+    var _found_rc = 0, _found_gm = 0, _len_rc = 0, _len_gm = 0, _pts_rc = 0, _pts_gm = 0;
+    var _trc = [], _tgm = [];
+    for (var _r = 0; _r < 6; _r++)
+    {
+        var _t0 = get_timer();
+        for (var _i = 0; _i < 100; _i++)
+        {
+            var _a = _pts[_i * 2], _b = _pts[_i * 2 + 1];
+            var _p = recast_find_path(_nav, _a[0], _a[1], 0, _b[0], _b[1], 0, 0, _pb, 0, 256, 0);
+            if (_r == 0 && _p.found && !_p.partial) { _found_rc++; _len_rc += _p.length; _pts_rc += _p.count; }
+        }
+        var _dt = get_timer() - _t0; if (_r > 0) array_push(_trc, _dt);
+        _t0 = get_timer();
+        for (var _i = 0; _i < 100; _i++)
+        {
+            var _a = _pts[_i * 2], _b = _pts[_i * 2 + 1];
+            var _f = mp_grid_path(_grid, _path, _a[0], _a[1], _b[0], _b[1], true);
+            if (_r == 0 && _f) { _found_gm++; _len_gm += path_get_length(_path); _pts_gm += path_get_number(_path); }
+        }
+        _dt = get_timer() - _t0; if (_r > 0) array_push(_tgm, _dt);
+    }
+    array_push(_lines, $"bench 100 paths: recast {_ms(_median(_trc))} (found {_found_rc}, avg {round(_len_rc / max(1, _found_rc))} px, {string_format(_pts_rc / max(1, _found_rc), 1, 1)} points) mp_grid {_ms(_median(_tgm))} (found {_found_gm}, avg {round(_len_gm / max(1, _found_gm))} px, {string_format(_pts_gm / max(1, _found_gm), 1, 1)} points)");
+    path_delete(_path);
+    buffer_delete(_pb);
+
+    // 3. one crowd step (avoidance + steering + moving) with 100 and 500 agents; GameMaker has no built-in equivalent
+    var _counts = [100, 500];
+    for (var _k = 0; _k < 2; _k++)
+    {
+        var _n = _counts[_k];
+        var _crowd = recast_crowd_create(_nav, _n, 10);
+        var _ap = new RecastAgentParams(); _ap.radius = 8; _ap.height = 30; _ap.max_speed = 110; _ap.max_acceleration = 400;
+        recast_set_seed(3);
+        for (var _i = 0; _i < _n; _i++)
+        {
+            var _s = recast_random_point(_nav, 0), _g = recast_random_point(_nav, 0);
+            var _id = recast_crowd_add_agent(_crowd, _s.x, _s.y, _s.z, _ap);
+            if (_id >= 0) recast_crowd_set_target(_crowd, _id, _g.x, _g.y, _g.z);
+        }
+        for (var _i = 0; _i < 30; _i++) recast_crowd_update(_crowd, 1 / 60);   // warm-up: agents get moving
+        _t = [];
+        for (var _i = 0; _i < 120; _i++) { var _t0 = get_timer(); recast_crowd_update(_crowd, 1 / 60); array_push(_t, get_timer() - _t0); }
+        array_push(_lines, $"bench crowd {_n}: recast {_ms(_median(_t))} per step (agents {recast_crowd_agent_count(_crowd)})");
+        recast_crowd_destroy(_crowd);
+    }
+
+    // 4. a temporary obstacle (tile cache): add, then recast_navmesh_update until the tiles are rebuilt; then remove it
+    var _ocfg = rc_topdown_config(); _ocfg.obstacles = true; _ocfg.tile_size = 48; _ocfg.max_obstacles = 64;
+    var _onav = recast_navmesh_build(_geom, _ocfg);
+    var _tadd = [], _trem = [], _tgadd = [];
+    for (var _r = 0; _r < 11; _r++)
+    {
+        var _ox = 300 + _r * 120, _oy = 960;
+        var _t0 = get_timer();
+        var _oid = recast_obstacle_add_cylinder(_onav, _ox, _oy, 0, 30, 40);
+        var _g2 = 0; while (recast_navmesh_update(_onav, 1 / 60) == 0 && _g2++ < 1000) {}
+        var _dt = get_timer() - _t0;
+        _t0 = get_timer();
+        recast_obstacle_remove(_onav, _oid);
+        _g2 = 0; while (recast_navmesh_update(_onav, 1 / 60) == 0 && _g2++ < 1000) {}
+        var _dt2 = get_timer() - _t0;
+        // GameMaker: mark and clear the cells under the same circle (grown by the agent's radius)
+        _t0 = get_timer();
+        mp_grid_add_rectangle(_grid, _ox - 40, _oy - 40, _ox + 40, _oy + 40);
+        mp_grid_clear_rectangle(_grid, _ox - 40, _oy - 40, _ox + 40, _oy + 40);
+        var _dt3 = get_timer() - _t0;
+        if (_r > 0) { array_push(_tadd, _dt); array_push(_trem, _dt2); array_push(_tgadd, _dt3); }
+    }
+    array_push(_lines, $"bench obstacle: recast add {_ms(_median(_tadd))} remove {_ms(_median(_trem))} mp_grid add+clear {_ms(_median(_tgadd))}");
+    recast_navmesh_destroy(_onav);
+
+    mp_grid_destroy(_grid);
+    recast_navmesh_destroy(_nav);
+    recast_geom_destroy(_geom);
+    return _lines;
+}
