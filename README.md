@@ -1,5 +1,7 @@
 # GMRecast
 
+![600 people with lanterns walk around a closed bridge, in the demo](docs/town.jpg)
+
 Navigation meshes, pathfinding and crowds for GameMaker, built on
 [recastnavigation](https://github.com/recastnavigation/recastnavigation) (Recast, Detour, DetourCrowd,
 DetourTileCache). Every function starts with `recast_`. It works for 3D levels and for 2D top-down games (a flat
@@ -160,6 +162,10 @@ The full reference is in [docs/extgen_docs.js](docs/extgen_docs.js) and the comm
 
 [source/GMRecast_gml/GMRecast.yyp](source/GMRecast_gml/GMRecast.yyp), one page per room:
 
+- **Lantern town.** The showcase: 600 people with lanterns (200 on phones) cross a town with three bridges. Close a bridge with 1, 2 or 3 or
+  its button, and everyone finds another way. On a Mac mini M1 the town's navmesh takes 51 ms to build and the crowd of 600 takes 2.0 ms a step.
+  Its look is the shaders `shd_rc_town`, `shd_rc_folk` and `shd_rc_glow`, part of the demo. `GMRECAST_SHOW=1` saves it as pictures, 30 for each
+  second, in the folder `show` of the save folder.
 - **3D level: click to move.** Built on a worker thread. A ramp up to a platform, a pond that costs 4x, a one-way
   jump down (off-mesh link), and a gate (G) that opens by rebuilding only its tiles. Orbit with the arrows or a
   right drag.

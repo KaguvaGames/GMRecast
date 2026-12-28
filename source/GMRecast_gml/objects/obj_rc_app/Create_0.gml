@@ -30,8 +30,8 @@ if (bench && global.rc_ok)
     file_text_close(_bf);
     game_end();
 }
-autotest_rooms = [rm_rc_level, rm_rc_crowd, rm_rc_topdown, rm_rc_tests];
-autotest_frames = [420, 600, 200, 60];
+autotest_rooms = [rm_rc_town, rm_rc_level, rm_rc_crowd, rm_rc_topdown, rm_rc_tests];
+autotest_frames = [400, 420, 600, 200, 60];
 autotest_index = -1;
 autotest_timer = 30;
 autotest_failed = 0;
@@ -87,3 +87,4 @@ if (autotest)
     }
     else autotest_failed++;
 }
+if (environment_get_variable("GMRECAST_SHOW") != "" && global.rc_ok) room_goto(rm_rc_town); // the film of the town
