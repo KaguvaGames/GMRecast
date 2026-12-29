@@ -204,11 +204,11 @@ our code is in `source/src/native` and `source/third_party` (recastnavigation at
 
 ## Support
 
-GMRecast is free, also in games that you sell (see the licence). If it helps your game, you can support Kaguva Games
+GMRecast is free, also in games that you sell (see the licence). If it helps your game, you can support Kaguva
 on Ko-fi: https://ko-fi.com/kaguva. Tips pay for new extensions and test devices. They are never required.
 
 ## Licences
 
-GMRecast: free to use, also in games you sell. Your game's credits must say "Uses GMRecast by Kaguva Games". See [LICENSE](LICENSE).
+GMRecast: free to use, also in games you sell. Your game's credits must say "Uses GMRecast by Kaguva". See [LICENSE](LICENSE).
 recastnavigation: zlib (Copyright (c) 2009 Mikko Mononen, see
 `third_party/recastnavigation/License.txt`). fastlz: MIT (Copyright (C) 2005-2007 Ariya Hidayat).
