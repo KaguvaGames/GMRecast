@@ -1,0 +1,9 @@
+{
+  "$GMShader":"",
+  "%Name":"shd_rc_walk",
+  "name":"shd_rc_walk",
+  "parent":{"name":"Shaders","path":"folders/Demo/Shaders.yy",},
+  "resourceType":"GMShader",
+  "resourceVersion":"2.0",
+  "type":1,
+}

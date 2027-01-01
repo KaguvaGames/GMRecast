@@ -18,7 +18,9 @@ void main()
     v_world = p;
     v_normal = vec3(in_Normal.x * c - in_Normal.y * s, in_Normal.x * s + in_Normal.y * c, in_Normal.z);
     vec3 cloth = team < 0.5 ? mix(vec3(0.50, 0.16, 0.09), vec3(0.62, 0.42, 0.20), fract(own * 13.0)) : mix(vec3(0.10, 0.22, 0.38), vec3(0.25, 0.42, 0.42), fract(own * 13.0));
+    if (team > 1.5) cloth = vec3(0.75, 0.52, 0.12);
     vec3 skin = mix(vec3(0.62, 0.40, 0.28), vec3(0.26, 0.14, 0.09), fract(own * 5.0)), lantern = team < 0.5 ? vec3(1.0, 0.55, 0.16) : vec3(0.22, 0.75, 1.0);
+    if (team > 1.5) lantern = vec3(1.0, 0.75, 0.25);
     v_colour = vec4(part < 0.5 ? cloth : (part < 1.5 ? skin : lantern), part > 1.5 ? 1.0 : 0.0);
     gl_Position = gm_Matrices[MATRIX_PROJECTION] * (gm_Matrices[MATRIX_VIEW] * vec4(p, 1.0));
 }

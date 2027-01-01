@@ -56,7 +56,7 @@ void main()
             l *= l;
             seen += l * 0.75 / (1.0 + 2.5 * max(l.r, max(l.g, l.b)));
         }
-        c = seen * (f * 0.75 + 0.18) + vec3(0.6, 0.75, 1.0) * pow(max(dot(r, u_moon), 0.0), 300.0) * 3.0;
+        c = seen * (f * 0.75 + 0.18) + vec3(0.6, 0.75, 1.0) * pow(max(dot(r, u_moon), 0.0), 700.0) * 1.1;
         c += lamps(p, vec3(0.0)) * vec3(0.03, 0.06, 0.08);
     }
     else

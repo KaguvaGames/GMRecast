@@ -34,11 +34,15 @@ function town_box(_b, _x1, _y1, _z1, _x2, _y2, _z2, _colour, _kind = 0, _kind_to
     town_quad(_b, [_x2, _y1, _z1, _x2, _y2, _z1, _x2, _y2, _z2, _x2, _y1, _z2], _colour, 0, _kind);
 }
 
-function LanternTown(_film) constructor
+/// _chase: one thief and fifty guards instead of the two streams of people
+function LanternTown(_film, _chase = false) constructor
 {
     film = _film;
+    chase = _chase;
     small = os_type == os_android || os_type == os_ios;
-    people = small ? 200 : 600;
+    people = chase ? 51 : (small ? 200 : 600);
+    caught = 0;
+    ticks = 0;
     time = 0;
     update_ms = 0;
     crossed = 0;
@@ -372,8 +376,41 @@ function LanternTown(_film) constructor
         else _b.gate = recast_obstacle_add_box(nav, -0.6, _b.y - _b.half - 0.5, -0.5, 0.6, _b.y + _b.half + 0.5, 3);
     };
 
+    /// The thief runs to the corner that the guards are farthest from; each guard runs to where the thief will be soon
+    static hunt = function()
+    {
+        var _x = buffer_peek(agents, 0, buffer_f32), _y = buffer_peek(agents, 4, buffer_f32), _vx = buffer_peek(agents, 12, buffer_f32), _vy = buffer_peek(agents, 16, buffer_f32);
+        if (ticks mod 40 == 0 || point_distance(_x, _y, goals[0][0], goals[0][1]) < 3)
+        {
+            var _best = -infinity, _to = goals[0];
+            for (var _k = 0; _k < 24; _k++)
+            {
+                var _p = place(_k & 1 ? 1 : -1), _near = 60, _far = point_distance(_x, _y, _p[0], _p[1]);
+                if (_far < 12) continue;
+                for (var _i = 1; _i < people; _i++)
+                {
+                    var _gx = buffer_peek(agents, _i * 32, buffer_f32), _gy = buffer_peek(agents, _i * 32 + 4, buffer_f32);
+                    _near = min(_near, point_distance(_gx, _gy, _p[0], _p[1]), 1.6 * point_distance(_gx, _gy, lerp(_x, _p[0], 0.3), lerp(_y, _p[1], 0.3)));
+                }
+                var _score = _near - _far * 0.15 + 6 * dot_product(_vx, _vy, _p[0] - _x, _p[1] - _y) / max(1, _far * 5);
+                if (_score > _best) { _best = _score; _to = _p; }
+            }
+            goals[0] = _to;
+            recast_crowd_set_target(crowd, 0, _to[0], _to[1], 0);
+        }
+        for (var _i = 1 + ticks mod 10; _i < people; _i += 10)
+        {
+            var _gx = buffer_peek(agents, _i * 32, buffer_f32), _gy = buffer_peek(agents, _i * 32 + 4, buffer_f32), _d = point_distance(_gx, _gy, _x, _y), _ahead = min(_d / 6, 2.5) * (_i mod 3) * 0.5;
+            goals[_i] = [clamp(_x + _vx * _ahead, -58, 58), clamp(_y + _vy * _ahead, -43, 43)];
+            recast_crowd_set_target(crowd, _i, goals[_i][0], goals[_i][1], 0);
+            if (_d < 1.3) caught++;
+        }
+        ticks++;
+    };
+
     static walk = function(_dt)
     {
+        if (chase) hunt();
         for (var _i = 0; _i < 8; _i++) if (recast_navmesh_update(nav, _dt) == 1) break;
         var _start = get_timer();
         recast_crowd_update(crowd, _dt);
@@ -384,12 +421,12 @@ function LanternTown(_film) constructor
             var _o = _i * 32, _x = buffer_peek(agents, _o, buffer_f32), _y = buffer_peek(agents, _o + 4, buffer_f32), _vx = buffer_peek(agents, _o + 12, buffer_f32), _vy = buffer_peek(agents, _o + 16, buffer_f32);
             if (_vx * _vx + _vy * _vy > 0.2) angles[_i] -= angle_difference(angles[_i], darctan2(_vy, _vx)) * min(1, _dt * 9);
             var _g = goals[_i];
-            if (point_distance(_x, _y, _g[0], _g[1]) < 3.5) { crossed++; send(_i, -sign(_g[0])); }
+            if (!chase && point_distance(_x, _y, _g[0], _g[1]) < 3.5) { crossed++; send(_i, -sign(_g[0])); }
             var _group = groups[_i div TOWN_BATCH], _k = (_i mod TOWN_BATCH) * 4;
             _group[@ _k] = _x;
             _group[@ _k + 1] = _y;
             _group[@ _k + 2] = degtorad(angles[_i]);
-            _group[@ _k + 3] = (_i & 1) + (_i * 0.618034 mod 1) * 0.98;
+            _group[@ _k + 3] = (chase ? (_i == 0 ? 2 : 1) : (_i & 1)) + (_i * 0.618034 mod 1) * 0.98;
         }
     };
 
@@ -461,7 +498,15 @@ function LanternTown(_film) constructor
         for (var _i = 0; _i < people; _i++)
         {
             var _o = _i * 32, _x = (buffer_peek(agents, _o, buffer_f32) + TOWN_X) * TOWN_DOTS, _y = (buffer_peek(agents, _o + 4, buffer_f32) + TOWN_Y) * TOWN_DOTS;
-            draw_circle_colour(_x, _y, 3.0 * TOWN_DOTS, _i & 1 ? #0c2430 : #301c0a, c_black, false);
+            if (!chase) { draw_circle_colour(_x, _y, 3.0 * TOWN_DOTS, _i & 1 ? #0c2430 : #301c0a, c_black, false); continue; }
+            draw_circle_colour(_x, _y, (_i == 0 ? 4.5 : 2.5) * TOWN_DOTS, _i == 0 ? #8a5a14 : #183048, c_black, false);
+            if (_i == 0) continue;
+            // a torch throws its light forwards
+            var _a = angles[_i], _l = 11 * TOWN_DOTS;
+            draw_primitive_begin(pr_trianglefan);
+            draw_vertex_colour(_x, _y, #9fb4c8, 1);
+            for (var _k = -4; _k <= 4; _k++) draw_vertex_colour(_x + dcos(_a + _k * 4.5) * _l, _y + dsin(_a + _k * 4.5) * _l, c_black, 1);
+            draw_primitive_end();
         }
         surface_reset_target();
         // where the lanterns have been
@@ -474,7 +519,7 @@ function LanternTown(_film) constructor
         for (var _i = 0; _i < people; _i++)
         {
             var _o = _i * 32, _x = (buffer_peek(agents, _o, buffer_f32) + TOWN_X) * TOWN_DOTS, _y = (buffer_peek(agents, _o + 4, buffer_f32) + TOWN_Y) * TOWN_DOTS;
-            draw_circle_colour(_x, _y, 3, _i & 1 ? #04121a : #1a0e04, c_black, false);
+            draw_circle_colour(_x, _y, chase && _i == 0 ? 7 : 3, chase ? (_i == 0 ? #6a4410 : #02080c) : (_i & 1 ? #04121a : #1a0e04), c_black, false);
         }
         gpu_set_blendmode(bm_normal);
         surface_reset_target();
@@ -568,7 +613,7 @@ function LanternTown(_film) constructor
     angles = array_create(people, 0);
     goals = array_create(people);
     groups = [];
-    for (var _i = 0; _i < people; _i += TOWN_BATCH) array_push(groups, array_create(TOWN_BATCH * 4, 0));
+    for (var _i = 0; _i < people; _i += TOWN_BATCH) array_push(groups, array_create(TOWN_BATCH * 4, 9999)); // who is not in the crowd stands far outside the picture
 
     var _p = new RecastAgentParams();
     _p.radius = 0.4;
@@ -580,7 +625,16 @@ function LanternTown(_film) constructor
     for (var _i = 0; _i < people; _i++)
     {
         var _side = _i & 1 ? 1 : -1, _at = place(random(1) < 0.8 ? _side : -_side);
-        _p.max_speed = random_range(2.8, 4.2);
+        _p.max_speed = chase ? (_i == 0 ? 7.4 : random_range(5.4, 6.9)) : random_range(2.8, 4.2);
+        if (chase) { _at = _i == 0 ? [-9.7, -12] : place(_side); 
+            // most guards begin behind the thief, the others far away
+            if (_i > 0) for (var _try = 0; _try < 60; _try++)
+            {
+                var _far = point_distance(_at[0], _at[1], -9.7, -12);
+                if (_i mod 5 == 0 ? _far > 40 : (_at[0] < 0 && _far > 8 && _far < 30 && _at[1] < -12)) break;
+                _at = place(_i mod 5 == 0 ? _side : -1);
+            }
+        }
         recast_crowd_add_agent(crowd, _at[0], _at[1], 0, _p);
         send(_i, -_side);
     }

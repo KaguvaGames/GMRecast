@@ -17,9 +17,3 @@ if (global.rc_autotest)
         global.rc_autotest_check("town: nobody walks on the river or through the closed gate", _off == 0 && _shut == 0 && town.nav > 0, $"river={_off} gate={_shut} update={string_format(town.update_ms, 1, 2)} ms, {_apart} on the bridges");
     }
 }
-if (show != "")
-{
-    film_frames++;
-    if (film_frames == 250) town.toggle(1);
-    if (film_frames > 60 * 15) game_end();
-}

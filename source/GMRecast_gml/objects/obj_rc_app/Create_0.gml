@@ -10,6 +10,9 @@ if (global.rc_ok)
 }
 else global.rc_last_message = "GMRecast is not available on this platform";
 
+// The film of a page: see obj_rc_day
+global.rc_show = environment_get_variable("GMRECAST_SHOW");
+
 // Unattended run (CI / test machines): GMRECAST_AUTOTEST=1 (or the command-line argument -autotest) runs the
 // self-test, visits every page (each page runs its own scripted check), saves a screenshot of each to the save
 // folder, writes gmrecast_autotest_log.txt there and quits.
@@ -30,8 +33,8 @@ if (bench && global.rc_ok)
     file_text_close(_bf);
     game_end();
 }
-autotest_rooms = [rm_rc_town, rm_rc_level, rm_rc_crowd, rm_rc_topdown, rm_rc_tests];
-autotest_frames = [400, 420, 600, 200, 60];
+autotest_rooms = [rm_rc_town, rm_rc_castle, rm_rc_stadium, rm_rc_meadow, rm_rc_chase, rm_rc_level, rm_rc_crowd, rm_rc_topdown, rm_rc_tests];
+autotest_frames = [400, 400, 400, 400, 400, 420, 600, 200, 60];
 autotest_index = -1;
 autotest_timer = 30;
 autotest_failed = 0;
@@ -87,4 +90,4 @@ if (autotest)
     }
     else autotest_failed++;
 }
-if (environment_get_variable("GMRECAST_SHOW") != "" && global.rc_ok) room_goto(rm_rc_town); // the film of the town
+if (global.rc_show != "" && global.rc_ok) room_goto(rm_rc_castle);

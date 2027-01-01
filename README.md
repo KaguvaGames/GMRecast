@@ -37,11 +37,11 @@ navmesh in room coordinates).
 
 | Platform | Built | Verified |
 |---|---|---|
-| Windows x64 | yes (MSVC 2022, no warnings) | demo autotest **PASS** (97 self-checks + 10 page checks), Windows PC, runtime 2024.14.4.268 |
-| macOS (x86_64 + arm64) | yes (strict warnings, none) | demo autotest **PASS**, Mac mini (arm64), runtime 2024.14.4.268 |
+| Windows x64 | yes (MSVC 2022, no warnings) | demo autotest **PASS** (97 self-checks + 14 page checks, 2027-01-01), Windows PC, runtime 2024.14.4.268 |
+| macOS (x86_64 + arm64) | yes (strict warnings, none) | demo autotest **PASS** (97 + 14, 2027-01-01), Mac mini (arm64), runtime 2024.14.4.268 |
 | Android (arm64-v8a, armeabi-v7a, x86_64) | yes (NDK r27c, 16 KB page aligned) | arm64-v8a: demo autotest **PASS** (97 + 10) on a real Pixel 9 (Android 17, 2026-12-22) and the Android 15 emulator |
 | iOS (device arm64, simulator arm64 + x86_64) | yes (xcframework, Recast/Detour inside) | real iPhone 13: demo autotest **PASS** (2026-12-12); simulator not run |
-| Linux x64 | yes (clang, Ubuntu 22.04 libraries, no warnings) | demo autotest **PASS** (97 + 10), Ubuntu 24.04 VM, runtime 2024.14.4.268 |
+| Linux x64 | yes (clang, Ubuntu 22.04 libraries, no warnings) | demo autotest **PASS** (97 + 14, 2027-01-01), Ubuntu 24.04 VM, runtime 2024.14.4.268 |
 | HTML5 | not supported | see below |
 
 Never tried: Android armeabi-v7a and x86_64 libraries (built, no device), the iOS simulator, a real Ubuntu 22.04 machine.
@@ -164,8 +164,13 @@ The full reference is in [docs/extgen_docs.js](docs/extgen_docs.js) and the comm
 
 - **Lantern town.** The showcase: 600 people with lanterns (200 on phones) cross a town with three bridges. Close a bridge with 1, 2 or 3 or
   its button, and everyone finds another way. On a Mac mini M1 the town's navmesh takes 51 ms to build and the crowd of 600 takes 2.0 ms a step.
-  Its look is the shaders `shd_rc_town`, `shd_rc_folk` and `shd_rc_glow`, part of the demo. `GMRECAST_SHOW=1` saves it as pictures, 30 for each
-  second, in the folder `show` of the save folder.
+  Its look is the shaders `shd_rc_town`, `shd_rc_folk` and `shd_rc_glow`, part of the demo.
+- **Castle.** 450 people (150 on phones) between a castle and its meadows. B breaks the wooden bridge (tile cache obstacles) and everyone
+  turns round and takes the stone one; a click drops a crate that cuts a hole into the navmesh; M draws the navmesh over the level.
+- **Stadium.** A crowd of 640 (200 on phones) forms a heart, a star and a smile: one target for each person.
+- **Meadow.** 220 sheep (90 on phones) and a dog on hilly land. Hold the left button and the dog runs there. What frightens the sheep is a
+  few lines of the demo; the crowd and the navmesh bring them through the gate.
+- **Chase.** The lantern town with one thief and fifty guards. Each guard has a target of its own near the thief, set six times a second.
 - **3D level: click to move.** Built on a worker thread. A ramp up to a platform, a pond that costs 4x, a one-way
   jump down (off-mesh link), and a gate (G) that opens by rebuilding only its tiles. Orbit with the arrows or a
   right drag.
@@ -174,6 +179,13 @@ The full reference is in [docs/extgen_docs.js](docs/extgen_docs.js) and the comm
 - **2D top-down.** Paths on click, WASD walking kept on the navmesh, mud that costs 6x (M), a door locked by a flag
   (L), a line of sight to the mouse.
 - **Self-test.** Every check of `scr_rc_demo_checks`.
+
+The look of Castle, Stadium and Meadow (day light, shadows, water, people, sheep) is the script `scr_rc_day` and the shaders `shd_rc_day*`,
+`shd_rc_walk*` and `shd_rc_mesh`, written by `tools/make_day_shaders.py`; it is part of the demo, not of the extension. Right button and
+wheel, or two fingers, move the camera.
+
+`GMRECAST_SHOW=bridge`, `mesh`, `crates`, `shapes`, `sheep`, `chase` or `town` films a page: 60 pictures for each second, raw RGBA of
+1920x1080, in the folder `gmrecast_show` of the save folder. With `GMRECAST_QUICK=1` it is only about twelve small PNG files.
 
 ### Autotest
 
